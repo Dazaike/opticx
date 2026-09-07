@@ -26,14 +26,25 @@ export interface StreamConfig {
   fps?: number;
 }
 
+export type SharpenMethod = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
+export type CasQuality = 0 | 1;
+export type TextureFilterMode = 0 | 1 | 2 | 3; // 0 Nearest, 1 Bilinear, 2 Trilinear, 3 Anisotropic
+
+
 export interface FilterSettings {
-  sharpen: number;     // 0.0 - 2.0 (default: 0.0)
+  sharpen: number;     // 0 - 100 (default: 0)
+  sharpenMethod: SharpenMethod;
+  casQuality: CasQuality; // Standard five-tap or diagonal-aware
+  casHaloLimit: number;  // 0 - 100 (default: 100)
+  obsSharpenPasses: number; // 1 - 4 (default: 1)
   brightness: number;  // -1.0 - 1.0 (default: 0.0)
   contrast: number;    // 0.0 - 2.0 (default: 1.0)
   saturation: number;  // 0.0 - 2.0 (default: 1.0)
   hue: number;         // -180 - 180 (degrees, default: 0)
   gamma: number;       // 0.2 - 3.0 (default: 1.0)
   opacity: number;     // 0.0 - 1.0 (default: 1.0)
+  textureFilter: TextureFilterMode; // GPU sampling mode for the source video texture (default: 1)
+  anisotropy: number;  // 1 - 16, active only when textureFilter is Anisotropic (default: 1)
 }
 
 export interface TransformSettings {

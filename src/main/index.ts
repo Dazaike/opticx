@@ -127,6 +127,18 @@ function createWindow() {
   mainWindow.webContents.on('console-message', (_event, _level, message) => {
     console.log('[Renderer]', message);
   });
+  mainWindow.on('minimize', () => {
+    mainWindow?.webContents.send('window:state', 'minimized');
+  });
+  mainWindow.on('restore', () => {
+    mainWindow?.webContents.send('window:state', 'restored');
+  });
+  mainWindow.on('show', () => {
+    mainWindow?.webContents.send('window:state', 'restored');
+  });
+  mainWindow.on('hide', () => {
+    mainWindow?.webContents.send('window:state', 'hidden');
+  });
 
   mainWindow.on('close', (event) => {
     if (quitting) return;
@@ -322,11 +334,18 @@ ipcMain.handle('vcam:stop', () => {
   mainWindow?.webContents.send('vcam:status', { active: false, frames: virtualCam.frameCount });
   return { ok: true };
 });
-ipcMain.on('vcam:frame', (_event, nv12: Uint8Array) => {
-  if (!virtualCam.active) return;
+// Uses invoke (async, non-blocking) so a slow main-process tick (GC, battery
+// poll, tray update) or the shared-memory copy never stalls the renderer's
+// JS thread — sendSync previously blocked decode/present/WebSocket message
+// handling for the full IPC + memcpy round trip, starving the decoder and
+// producing dropped-frame glitches while broadcasting. Backpressure (never
+// more than one vcam frame in flight) is preserved by App.tsx awaiting this
+// promise before clearing its encode-busy flag.
+ipcMain.handle('vcam:frame', async (_event, nv12: Uint8Array) => {
+  if (!virtualCam.active) return false;
   if (nv12.length !== VCAM_FRAME_BYTES) {
     console.warn(`[Main] Dropping vcam frame: ${nv12.length} bytes, expected ${VCAM_FRAME_BYTES}`);
-    return;
+    return false;
   }
 
   // 100ns units since the camera was started.
@@ -336,5 +355,6 @@ ipcMain.on('vcam:frame', (_event, nv12: Uint8Array) => {
   if (frames % 30 === 0) {
     mainWindow?.webContents.send('vcam:status', { active: true, frames });
   }
+  return true;
 });
 

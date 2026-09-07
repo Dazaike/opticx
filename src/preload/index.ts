@@ -39,7 +39,7 @@ export const electronAPI = {
   startVirtualCam: (fps: 30 | 60): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('vcam:start', { fps }),
   stopVirtualCam: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('vcam:stop'),
-  sendVcamFrame: (nv12: Uint8Array) => ipcRenderer.send('vcam:frame', nv12),
+  sendVcamFrame: (nv12: Uint8Array): Promise<boolean> => ipcRenderer.invoke('vcam:frame', nv12),
   onVcamStatus: (callback: (status: { active: boolean; frames: number }) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, status: { active: boolean; frames: number }) => callback(status);
     ipcRenderer.on('vcam:status', handler);
@@ -48,6 +48,13 @@ export const electronAPI = {
     };
   },
 
+  onWindowState: (callback: (state: 'minimized' | 'restored' | 'hidden') => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: 'minimized' | 'restored' | 'hidden') => callback(state);
+    ipcRenderer.on('window:state', handler);
+    return () => {
+      ipcRenderer.removeListener('window:state', handler);
+    };
+  },
   saveScreenshot: (dataUrl: string) => ipcRenderer.invoke('screenshot:save', dataUrl)
 };
 

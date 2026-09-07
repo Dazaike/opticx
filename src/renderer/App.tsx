@@ -3,10 +3,11 @@ import { motion, AnimatePresence } from 'motion/react';
 import { H264Decoder } from './decoder';
 import { WebGLRenderer } from './webgl-renderer';
 import { Nv12Encoder } from './nv12-encoder';
-import { FrameScheduler } from './frame-scheduler';
+import { FrameScheduler, TimestampedFrame } from './frame-scheduler';
 import { ControlPanel } from './components/ControlPanel';
 import { playDingSound } from './audio';
 import opticxIcon from '../assets/opticx-icon.png';
+import { version as APP_VERSION } from '../../package.json';
 import {
   Camera,
   RotateCw,
@@ -44,16 +45,35 @@ const quadToPointsString = (pts: Array<{ x: number; y: number }>, fw: number, fh
   pts
     .map((p) => `${(((p.x + 1) / 2) * fw).toFixed(1)},${(((1 - p.y) / 2) * fh).toFixed(1)}`)
     .join(' ');
+/**
+ * Wraps a decoded VideoFrame with a presentation timestamp that has been
+ * rebased onto the local render clock (see clockOffsetUsRef below). The
+ * frame's own `timestamp` stays in the source device's PTS domain and is
+ * never touched; only this wrapper's `timestamp` is compared against
+ * `performance.now()` by FrameScheduler.
+ */
+class ScheduledVideoFrame implements TimestampedFrame {
+  constructor(readonly frame: VideoFrame, readonly timestamp: number) {}
+  close(): void {
+    this.frame.close();
+  }
+}
 
 
 const DEFAULT_FILTERS: FilterSettings = {
   sharpen: 0.0,
+  sharpenMethod: 0,
+  casQuality: 0,
+  casHaloLimit: 100,
+  obsSharpenPasses: 1,
   brightness: 0.0,
   contrast: 1.0,
   saturation: 1.0,
   hue: 0.0,
   gamma: 1.0,
-  opacity: 1.0
+  opacity: 1.0,
+  textureFilter: 1,
+  anisotropy: 1
 };
 
 const DEFAULT_TRANSFORM: TransformSettings = {
@@ -122,7 +142,14 @@ export const App: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<WebGLRenderer | null>(null);
   const decoderRef = useRef<H264Decoder | null>(null);
-  const schedulerRef = useRef(new FrameScheduler<VideoFrame>(3));
+  const schedulerRef = useRef(new FrameScheduler<ScheduledVideoFrame>(3));
+  // EWMA-smoothed offset (microseconds) mapping the source device's PTS
+  // clock onto the local `performance.now()` clock. Recalibrated on every
+  // decoded frame so independent clock rates (phone encoder vs. this
+  // machine) never accumulate into growing presentation delay over a long
+  // broadcast; reset to null on (re)connect so a stale offset from a prior
+  // session cannot skew the first frames of a new one.
+  const clockOffsetUsRef = useRef<number | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const encoderRef = useRef<Nv12Encoder | null>(null);
   const vcamActiveRef = useRef<boolean>(false);
@@ -228,7 +255,8 @@ export const App: React.FC = () => {
   } | null>(null);
   const composeVirtualFrame = (): HTMLCanvasElement | null => {
     const preview = canvasRef.current;
-    if (!preview || preview.width === 0 || preview.height === 0) return null;
+    const renderer = rendererRef.current;
+    if (!preview || !renderer || preview.width === 0 || preview.height === 0) return null;
 
     let output = compositionCanvasRef.current;
     let context = compositionContextRef.current;
@@ -245,9 +273,14 @@ export const App: React.FC = () => {
       compositionContextRef.current = context;
     }
 
-    context.globalAlpha = 1;
-    context.globalCompositeOperation = 'copy';
-    context.drawImage(preview, 0, 0, output.width, output.height);
+    if (!renderer.renderCompositionBase(filtersRef.current, transformRef.current)) return null;
+    try {
+      context.globalAlpha = 1;
+      context.globalCompositeOperation = 'copy';
+      context.drawImage(preview, 0, 0, output.width, output.height);
+    } finally {
+      renderer.redraw(filtersRef.current, transformRef.current);
+    }
 
     for (const overlay of overlaysRef.current) {
       if (!overlay.visible) continue;
@@ -310,17 +343,19 @@ export const App: React.FC = () => {
       lastVcamSendRef.current = now;
       encodeBusyRef.current = true;
       const hasOverlays = overlaysRef.current.some((o) => o.visible);
-      setTimeout(() => {
+      setTimeout(async () => {
         try {
           if (hasOverlays) {
             const composed = composeVirtualFrame();
             if (composed) {
-              window.electronAPI.sendVcamFrame(encoder.encodeTexture(composed, 3840, 2160));
+              const nv12 = encoder.encode(composed, composed.width, composed.height);
+              if (nv12) await window.electronAPI.sendVcamFrame(nv12);
             }
           } else {
-            const texture = renderer.renderBroadcast(filters, transform);
+            const texture = renderer.renderBroadcast(filtersRef.current, transformRef.current);
             if (texture) {
-              window.electronAPI.sendVcamFrame(encoder.encodeTexture(texture, 3840, 2160));
+              const nv12 = encoder.encodeTexture(texture, 3840, 2160);
+              if (nv12) await window.electronAPI.sendVcamFrame(nv12);
             }
           }
         } finally {
@@ -330,35 +365,92 @@ export const App: React.FC = () => {
     };
 
     const present = (nowMs: number): void => {
-      const frame = scheduler.acquireForPresent(nowMs * 1000, 1e6 / 60);
-      if (!frame) {
+      // Due/late tolerance is half a SOURCE frame interval, so it must follow
+      // the stream's rate; hardcoding 60 made the window half-size (and
+      // frames due ~8ms later than they should be) on a 30fps stream.
+      const scheduled = scheduler.acquireForPresent(nowMs * 1000, 1e6 / Math.max(1, fpsRef.current));
+      if (!scheduled) {
         encodeVcam();
         return;
       }
 
-      renderer.render(frame, filtersRef.current, transformRef.current);
+      renderer.render(scheduled.frame, filtersRef.current, transformRef.current);
       if (!quadSeededRef.current) {
         quadSeededRef.current = true;
         setCameraQuad(renderer.getContentQuadNdc());
         setCenterQuad(renderer.getCenterQuadNdc(transformRef.current));
       }
-      frame.close();
+      scheduled.close();
       encodeVcam();
     };
 
     const decoder = new H264Decoder((frame: VideoFrame) => {
-      scheduler.push(frame);
+      const arrivalUs = performance.now() * 1000;
+      const sampleOffsetUs = arrivalUs - frame.timestamp;
+      const prevOffset = clockOffsetUsRef.current;
+      // Track the FASTEST observed transport path, not the average one.
+      // Transport jitter is one-sided: a frame can arrive late but never
+      // early, so averaging bakes accumulated jitter into every future
+      // presentation. Worse, a single WiFi congestion burst dragged the old
+      // mean up and took ~2s to bleed off, holding ~110ms of extra latency
+      // the whole time. Adopting a faster sample immediately keeps
+      // glass-to-glass delay at the true floor; the slow upward drift only
+      // exists to follow genuine device-vs-host clock drift.
+      const offsetUs =
+        prevOffset === null || sampleOffsetUs < prevOffset
+          ? sampleOffsetUs
+          : prevOffset + 0.001 * (sampleOffsetUs - prevOffset);
+      clockOffsetUsRef.current = offsetUs;
+      scheduler.push(new ScheduledVideoFrame(frame, frame.timestamp + offsetUs));
     });
     decoderRef.current = decoder;
 
-
+    // Drive presentation through requestAnimationFrame when the window is visible.
+    // When minimized, hidden, or occluded, Chromium freezes rAF and can throttle
+    // window timers. A lightweight Web Worker interval runs on a background thread
+    // immune to timer throttling and steps in whenever rAF stops ticking.
+    let lastPresentMs = performance.now();
     let rafId = requestAnimationFrame(function onRaf(t) {
+      lastPresentMs = performance.now();
       present(t);
       rafId = requestAnimationFrame(onRaf);
     });
+
+    let tickWorker: Worker | null = null;
+    try {
+      const workerBlob = new Blob([
+        'setInterval(function() { postMessage(0); }, 16);'
+      ], { type: 'application/javascript' });
+      tickWorker = new Worker(URL.createObjectURL(workerBlob));
+      tickWorker.onmessage = () => {
+        const now = performance.now();
+        // If rAF hasn't presented within 20ms (i.e. minimized or frozen), drive present directly
+        if (now - lastPresentMs >= 20) {
+          lastPresentMs = now;
+          present(now);
+        }
+      };
+    } catch (e) {
+      console.warn('[OpticX] Web Worker timer fallback failed, using window.setInterval', e);
+    }
+
     const hiddenTimer = window.setInterval(() => {
-      if (document.hidden) present(performance.now());
+      const now = performance.now();
+      if (now - lastPresentMs >= 20) {
+        lastPresentMs = now;
+        present(now);
+      }
     }, 16);
+
+    const unbindWindowState = window.electronAPI.onWindowState?.((state) => {
+      if (state === 'minimized' || state === 'hidden') {
+        const now = performance.now();
+        if (now - lastPresentMs >= 16) {
+          lastPresentMs = now;
+          present(now);
+        }
+      }
+    });
 
     const handlePaste = (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
@@ -448,9 +540,12 @@ export const App: React.FC = () => {
     window.addEventListener('resize', handleResize);
     const stageObserver = new ResizeObserver(handleResize);
     if (stageRef.current) stageObserver.observe(stageRef.current);
+
     return () => {
       cancelAnimationFrame(rafId);
+      tickWorker?.terminate();
       window.clearInterval(hiddenTimer);
+      unbindWindowState?.();
       scheduler.clear();
       window.removeEventListener('paste', handlePaste);
       window.removeEventListener('resize', handleResize);
@@ -615,6 +710,7 @@ export const App: React.FC = () => {
         wsRef.current = null;
       }
       decoderRef.current?.reset();
+      clockOffsetUsRef.current = null;
       schedulerRef.current.clear();
       rendererRef.current?.clear();
       setIsConnected(false);
@@ -1069,6 +1165,7 @@ export const App: React.FC = () => {
             <div className="flex items-center gap-2">
               <img src={opticxIcon} alt="OpticX" className="w-4 h-4 rounded object-cover shadow-sm" />
               <span className="font-bold text-xs tracking-widest text-white font-mono">Optic X Studio</span>
+              <span className="text-[10px] font-mono text-neutral-500">v{APP_VERSION}</span>
             </div>
             <div className="h-3 w-[1px] bg-white/10" />
             <div className="flex items-center gap-1.5 text-[11px] font-mono text-neutral-400">

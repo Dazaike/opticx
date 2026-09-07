@@ -4,6 +4,15 @@ export class H264Decoder {
   private isConfigured: boolean = false;
   private spsNalu: Uint8Array | null = null;
   private ppsNalu: Uint8Array | null = null;
+  /**
+   * WebCodecs requires the first chunk after every configure()/reset() to be a
+   * key frame; feeding a delta throws DataError and decodes nothing. DroidCam
+   * streams are joined mid-GOP, so without this gate a fresh connect spams
+   * "Decode chunk error" and shows black until the phone happens to emit its
+   * next IDR — which is why toggling resolution (forcing a new stream) was the
+   * only way to recover.
+   */
+  private needsKeyFrame = true;
 
   constructor(onFrame: (frame: VideoFrame) => void) {
     this.onFrameCallback = onFrame;
@@ -26,6 +35,7 @@ export class H264Decoder {
         // next config packet can reconfigure and the stream can recover.
         this.decoder = null;
         this.isConfigured = false;
+        this.needsKeyFrame = true;
         this.spsNalu = null;
         this.ppsNalu = null;
         this.initDecoder();
@@ -47,6 +57,9 @@ export class H264Decoder {
 
     try {
       const isKeyFrame = this.detectKeyFrame(payload);
+      // Nothing decodable exists until a key frame re-establishes reference
+      // state; feeding deltas here only throws.
+      if (this.needsKeyFrame && !isKeyFrame) return;
       let chunkData = payload;
 
       // In WebCodecs with Annex B stream, keyframes must have SPS and PPS in-band
@@ -74,6 +87,7 @@ export class H264Decoder {
           data: chunkData
         });
         this.decoder.decode(chunk);
+        if (isKeyFrame) this.needsKeyFrame = false;
       }
     } catch (err) {
       console.error('Decode chunk error:', err);
@@ -149,6 +163,7 @@ export class H264Decoder {
           hardwareAcceleration: 'prefer-hardware'
         });
         this.isConfigured = true;
+        this.needsKeyFrame = true;
         console.log(`[Decoder] Configured successfully with codec ${codec}`);
       } catch (err) {
         console.error('[Decoder] Configure error:', err);
@@ -180,10 +195,12 @@ export class H264Decoder {
       hardwareAcceleration: 'prefer-hardware'
     });
     this.isConfigured = true;
+    this.needsKeyFrame = true;
   }
 
   reset(): void {
     this.isConfigured = false;
+    this.needsKeyFrame = true;
     this.spsNalu = null;
     this.ppsNalu = null;
 

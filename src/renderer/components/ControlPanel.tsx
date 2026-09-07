@@ -32,6 +32,7 @@ import {
   OverlayFilters
 } from '../../shared/types';
 import opticxIcon from '../../assets/opticx-icon.png';
+import { version as APP_VERSION } from '../../../package.json';
 import { CustomSelect } from './CustomSelect';
 
 interface ControlPanelProps {
@@ -161,7 +162,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 </span>
               </div>
               <span className="text-[10px] text-neutral-500 font-mono tracking-widest">
-                STUDIO • 4K
+                STUDIO • 4K • v{APP_VERSION}
               </span>
             </div>
           </div>
@@ -462,19 +463,130 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
             <div className="space-y-1.5 bg-black/40 p-2.5 rounded-lg border border-white/[0.06]">
               <div className="flex justify-between text-xs">
+                <span className="text-neutral-200 font-medium">Method</span>
+                <span className="font-mono text-neutral-500">Sharpening</span>
+              </div>
+              <CustomSelect
+                value={filters.sharpenMethod}
+                onChange={(sharpenMethod) => onFilterChange({ sharpenMethod })}
+                options={[
+                  { value: 0, label: 'Adaptive', sublabel: 'Balanced edges' },
+                  { value: 1, label: 'Soft', sublabel: 'Low halo' },
+                  { value: 2, label: 'Crisp', sublabel: 'Fine detail' },
+                  { value: 3, label: 'Clarity', sublabel: 'Broad detail' },
+                  { value: 4, label: 'Luma Detail', sublabel: 'No color shift' },
+                  { value: 5, label: 'Unsharp Mask', sublabel: 'Classic local contrast' },
+                  { value: 6, label: 'Laplacian', sublabel: 'Defined edges' },
+                  { value: 7, label: 'High Pass', sublabel: 'Large-scale detail' },
+                  { value: 8, label: 'Edge Mask', sublabel: 'Suppresses texture noise' },
+                  { value: 9, label: 'AMD FidelityFX CAS', sublabel: 'Contrast adaptive' },
+                  { value: 10, label: 'Adaptive Sharpen', sublabel: 'Local contrast mask' },
+                  { value: 11, label: 'OBS Sharpness', sublabel: 'Exact OBS kernel' },
+                  { value: 12, label: 'Standard', sublabel: 'Plain uniform sharpen' }
+                ]}
+                size="sm"
+              />
+            </div>
+
+            <div className="space-y-1.5 bg-black/40 p-2.5 rounded-lg border border-white/[0.06]">
+              <div className="flex justify-between text-xs">
                 <span className="text-neutral-200 font-medium">Sharpen</span>
-                <span className="font-mono text-white font-semibold">{filters.sharpen.toFixed(2)}</span>
+                <span className="font-mono text-white font-semibold">{filters.sharpen.toFixed(0)}</span>
               </div>
               <input
                 type="range"
                 min="0"
-                max="1"
-                step="0.02"
+                max="100"
+                step="1"
                 value={filters.sharpen}
                 onChange={(e) => onFilterChange({ sharpen: parseFloat(e.target.value) })}
                 className="studio-slider"
               />
             </div>
+            {filters.sharpenMethod === 11 && (
+              <div className="space-y-1.5 bg-black/40 p-2.5 rounded-lg border border-white/[0.06]">
+                <div className="flex justify-between text-xs">
+                  <span className="text-neutral-200 font-medium">OBS Stacks</span>
+                  <span className="font-mono text-white font-semibold">{filters.obsSharpenPasses}</span>
+                </div>
+                <input
+                  type="range"
+                  min="1"
+                  max="4"
+                  step="1"
+                  value={filters.obsSharpenPasses}
+                  onChange={(e) => onFilterChange({ obsSharpenPasses: parseInt(e.target.value) })}
+                  className="studio-slider"
+                />
+              </div>
+            )}
+
+            {filters.sharpenMethod === 9 && (
+              <div className="space-y-2.5 bg-black/40 p-2.5 rounded-lg border border-white/[0.06]">
+                <div className="flex justify-between text-xs">
+                  <span className="text-neutral-200 font-medium">CAS Quality</span>
+                  <span className="font-mono text-neutral-500">FidelityFX</span>
+                </div>
+                <CustomSelect
+                  value={filters.casQuality}
+                  onChange={(casQuality) => onFilterChange({ casQuality })}
+                  options={[
+                    { value: 0, label: 'Standard', sublabel: 'Fast five-tap' },
+                    { value: 1, label: 'Diagonal', sublabel: 'Nine-tap quality' }
+                  ]}
+                  size="sm"
+                />
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-neutral-400">Halo Limit</span>
+                    <span className="font-mono text-neutral-200">{filters.casHaloLimit.toFixed(0)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    step="1"
+                    value={filters.casHaloLimit}
+                    onChange={(e) => onFilterChange({ casHaloLimit: parseFloat(e.target.value) })}
+                    className="studio-slider"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-1.5 bg-black/40 p-2.5 rounded-lg border border-white/[0.06]">
+              <div className="flex justify-between text-xs">
+                <span className="text-neutral-200 font-medium">Texture Sampling</span>
+                <span className="font-mono text-neutral-500">GPU Filtering</span>
+              </div>
+              <CustomSelect
+                value={filters.textureFilter}
+                onChange={(textureFilter) => onFilterChange({ textureFilter })}
+                options={[
+                  { value: 0, label: 'Nearest', sublabel: 'Blocky, no interpolation' },
+                  { value: 1, label: 'Bilinear', sublabel: 'Smooth (default)' },
+                  { value: 2, label: 'Trilinear', sublabel: 'Mipmapped, less angle blur' },
+                  { value: 3, label: 'Anisotropic', sublabel: 'Sharpest at oblique angles' }
+                ]}
+                size="sm"
+              />
+              <div className={`space-y-1.5 pt-1 ${filters.textureFilter === 3 ? '' : 'opacity-40 pointer-events-none'}`}>
+                <div className="flex justify-between text-xs">
+                  <span className="text-neutral-400">Anisotropy Scale</span>
+                  <span className="font-mono text-neutral-200">{filters.anisotropy.toFixed(0)}x</span>
+                </div>
+                <input
+                  type="range"
+                  min="1"
+                  max="16"
+                  step="1"
+                  value={filters.anisotropy}
+                  onChange={(e) => onFilterChange({ anisotropy: parseInt(e.target.value) })}
+                  className="studio-slider"
+                />
+              </div>
+            </div>
+
 
             {/* Color Sliders */}
             <div className="space-y-2.5 bg-black/40 p-2.5 rounded-lg border border-white/[0.06]">
@@ -525,7 +637,21 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   className="studio-slider"
                 />
               </div>
-
+              <div className="space-y-1.5">
+                <div className="flex justify-between text-xs">
+                  <span className="text-neutral-400">Hue</span>
+                  <span className="font-mono text-neutral-200">{filters.hue.toFixed(0)}°</span>
+                </div>
+                <input
+                  type="range"
+                  min="-180"
+                  max="180"
+                  step="1"
+                  value={filters.hue}
+                  onChange={(e) => onFilterChange({ hue: parseFloat(e.target.value) })}
+                  className="studio-slider"
+                />
+              </div>
               <div className="space-y-1.5">
                 <div className="flex justify-between text-xs">
                   <span className="text-neutral-400">Gamma Lift</span>
@@ -538,6 +664,21 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   step="0.05"
                   value={filters.gamma}
                   onChange={(e) => onFilterChange({ gamma: parseFloat(e.target.value) })}
+                  className="studio-slider"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex justify-between text-xs">
+                  <span className="text-neutral-400">Opacity</span>
+                  <span className="font-mono text-neutral-200">{Math.round(filters.opacity * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.01"
+                  value={filters.opacity}
+                  onChange={(e) => onFilterChange({ opacity: parseFloat(e.target.value) })}
                   className="studio-slider"
                 />
               </div>

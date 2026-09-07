@@ -24,6 +24,10 @@
     {
       "from": "native/opticx-vcam/addon/build/Release/opticx_writer.node",
       "to": "native/opticx-vcam/opticx_writer.node"
+    },
+    {
+      "from": "native/droidcam-client/addon/build/Release/droidcam_client.node",
+      "to": "native/droidcam-client/droidcam_client.node"
     }
   ],
   "win": {

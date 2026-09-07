@@ -1,4 +1,6 @@
-import net from 'net';
+import { createRequire } from 'module';
+import path from 'path';
+import fs from 'fs';
 import { EventEmitter } from 'events';
 import { StreamConfig } from '../shared/types';
 
@@ -8,97 +10,79 @@ export interface VideoPacket {
   data: Buffer;
 }
 
+interface NativeDroidCamClient {
+  connect(
+    host: string,
+    port: number,
+    format: string,
+    width: number,
+    height: number,
+    onPacket: (isConfig: boolean, pts: bigint, data: Buffer) => void,
+    onStatus: (status: 'connected' | 'disconnected' | 'error', message: string) => void
+  ): void;
+  disconnect(): void;
+}
+interface NativeDroidCamClientCtor {
+  new (): NativeDroidCamClient;
+}
+
+function resolveAddonPath(): string {
+  const candidates = [
+    path.join(process.resourcesPath || '', 'native/droidcam-client/droidcam_client.node'),
+    path.join(__dirname, '../../native/droidcam-client/addon/build/Release/droidcam_client.node'),
+    path.resolve(__dirname, '../native/droidcam-client/addon/build/Release/droidcam_client.node')
+  ];
+  for (const candidate of candidates) {
+    if (candidate && fs.existsSync(candidate)) return candidate;
+  }
+  return candidates[1];
+}
+const nativeRequire = createRequire(import.meta.url);
+
 export class DroidCamSocketClient extends EventEmitter {
-  private socket: net.Socket | null = null;
-  private buffer: Buffer = Buffer.alloc(0);
-  private isConnecting: boolean = false;
-  private isConnected: boolean = false;
+  private native: NativeDroidCamClient | null = null;
+  private isConnected = false;
 
-  connect(config: StreamConfig): void {
-    if (this.socket) {
-      this.disconnect();
-    }
-
-    this.isConnecting = true;
-    const socket = new net.Socket();
-    this.socket = socket;
-
-    socket.connect(config.port, config.host, () => {
-      this.isConnecting = false;
-      this.isConnected = true;
-      this.emit('connected');
-
-      // Handshake format:
-      // GET /v5/video/%s/%dx%d/port/%d/os/%s/obs/%s/client/%s/nonce/%d/
-      const format = config.format || 'avc';
-      const width = config.width || 1920;
-      const height = config.height || 1080;
-      const request = `GET /v5/video/${format}/${width}x${height}/port/0/os/win10.0.22631/obs//client/721/nonce/5912/`;
-
-      socket.write(request);
-    });
-
-    socket.on('data', (chunk: Buffer) => {
-      if (this.socket !== socket) return;
-      this.buffer = Buffer.concat([this.buffer, chunk]);
-      this.processBuffer();
-    });
-
-    socket.on('error', (err: Error) => {
-      if (this.socket !== socket) return;
-      this.emit('error', err);
-      this.cleanup();
-    });
-
-    // A superseded socket must not clear state that now belongs to a newer one.
-    socket.on('close', (hadError: boolean) => {
-      if (this.socket !== socket) return;
-      this.isConnected = false;
-      this.emit('disconnected', hadError);
-      this.cleanup();
-    });
+  private ensureNative(): NativeDroidCamClient {
+    if (this.native) return this.native;
+    const Ctor = nativeRequire(resolveAddonPath()).DroidCamClient as NativeDroidCamClientCtor;
+    this.native = new Ctor();
+    return this.native;
   }
 
-  private processBuffer(): void {
-    // Each packet header is 12 bytes:
-    // [pts: 8 bytes big-endian uint64] [len: 4 bytes big-endian uint32]
-    while (this.buffer.length >= 12) {
-      const pts = this.buffer.readBigUInt64BE(0);
-      const len = this.buffer.readUInt32BE(8);
-
-      if (this.buffer.length < 12 + len) {
-        // Wait for complete frame payload
-        break;
-      }
-
-      const payload = this.buffer.subarray(12, 12 + len);
-      this.buffer = this.buffer.subarray(12 + len);
-
-      // pts === 0xFFFFFFFFFFFFFFFFn signifies SPS/PPS / AVCC config
-      const isConfig = pts === 0xFFFFFFFFFFFFFFFFn;
-      const packet: VideoPacket = {
-        pts,
-        isConfig,
-        data: Buffer.from(payload)
-      };
-
-      this.emit('packet', packet);
+  connect(config: StreamConfig): void {
+    const format = config.format || 'avc';
+    const width = config.width || 1920;
+    const height = config.height || 1080;
+    try {
+      this.ensureNative().connect(
+        config.host,
+        config.port,
+        format,
+        width,
+        height,
+        (isConfig, pts, data) => {
+          this.emit('packet', { pts, isConfig, data } as VideoPacket);
+        },
+        (status, message) => {
+          if (status === 'connected') {
+            this.isConnected = true;
+            this.emit('connected');
+          } else if (status === 'disconnected') {
+            this.isConnected = false;
+            this.emit('disconnected', message || undefined);
+          } else {
+            this.emit('error', new Error(message || 'DroidCam connection error'));
+          }
+        }
+      );
+    } catch (err) {
+      this.emit('error', err instanceof Error ? err : new Error(String(err)));
     }
   }
 
   disconnect(): void {
-    if (this.socket) {
-      try {
-        this.socket.destroy();
-      } catch {}
-      this.cleanup();
-    }
-  }
-
-  private cleanup(): void {
-    this.socket = null;
-    this.buffer = Buffer.alloc(0);
-    this.isConnecting = false;
+    this.native?.disconnect();
     this.isConnected = false;
   }
 
