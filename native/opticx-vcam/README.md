@@ -6,10 +6,10 @@ Chrome/Chromium, OBS, ffmpeg's `dshow` input, GraphEdit) can select it as a
 camera.
 
 The filter is the *reader* half of a shared-memory video queue. The *writer*
-half lives in the Electron main process, which scales the phone's video down
-to 1920x1080 NV12 and publishes frames into the queue. When no producer is
-present the filter emits solid black frames, so the device always works and
-never breaks the host app.
+half is [`src/vcam.rs`](../../src/vcam.rs) in the Rust app, which publishes one
+composed 3840x2160 NV12 frame per tick. When no producer is present the filter
+emits solid black frames, so the device always works and never breaks the host
+app.
 
 The Windows 10/11 SDK no longer ships the DirectShow BaseClasses
 (`strmbase`), so every COM interface here is implemented directly:
@@ -30,25 +30,19 @@ The Windows 10/11 SDK no longer ships the DirectShow BaseClasses
 
 ### Media types
 
-Two types are advertised, both `MEDIATYPE_Video` / `MEDIASUBTYPE_NV12` /
-`FORMAT_VideoInfo` at a fixed 1920x1080 (`biBitCount=12`,
-`biCompression='NV12'`, `biSizeImage=3110400`, `lSampleSize=3110400`,
-`bFixedSizeSamples=TRUE`, `bTemporalCompression=FALSE`):
+The queue always carries 3840x2160 NV12; the output pin scales and converts it
+to whatever the client negotiates. Advertised types, each at 30 and 60 fps (see
+`kVCamMediaSpecs` in `src/opticx-common.h`):
 
-| Index | `AvgTimePerFrame` | Rate |
-|---|---|---|
-| 0 | `333333` | 30 fps (default) |
-| 1 | `166666` | 60 fps |
-
-`IAMStreamConfig::GetNumberOfCapabilities` reports 2; every
-`VIDEO_STREAM_CONFIG_CAPS` entry spans `MinFrameInterval=166666` ..
-`MaxFrameInterval=333333`. `GetFormat` reports 30 fps until a peer calls
-`SetFormat`. The filter **never scales** — the producer owns all resizing and
-letterboxing.
+| Format | Sizes |
+|---|---|
+| I420 | 1920x1080 (default), 1280x720, 640x480 |
+| NV12 | 3840x2160, 1920x1080, 1280x720, 640x480 |
+| YUY2 | 1920x1080, 1280x720, 640x480 |
 
 ### Shared-memory queue
 
-Session-local named section `OpticXCamVideo`, opened `FILE_MAP_READ`. Header
+Session-local named section `OpticXCamVideo4K`, opened `FILE_MAP_READ`. Header
 is 0x50 bytes, little-endian:
 
 ```
@@ -57,21 +51,21 @@ is 0x50 bytes, little-endian:
 0x08 u32 state        // 0=INVALID 1=STARTING 2=READY 3=STOPPING
 0x0C u32 offsets[3]
 0x18 u32 type         // always 0 (video)
-0x1C u32 cx           // must be 1920
-0x20 u32 cy           // must be 1080
+0x1C u32 cx           // must be 3840
+0x20 u32 cy           // must be 2160
 0x24 u32 pad
 0x28 u64 interval     // 100ns frame interval: 333333 or 166666
 0x30 u32 reserved[8]
 ```
 
-Sizing (`ALIGN32(v) = (v + 31) & ~31`, `frame_size = cx*cy*3/2 = 3110400`):
+Sizing (`ALIGN32(v) = (v + 31) & ~31`, `frame_size = cx*cy*3/2 = 12441600`):
 
 ```
 size = ALIGN32(80) = 96
 for i in 0..2: offsets[i] = size; size = ALIGN32(size + frame_size + 32)
 ```
 
-which yields `offsets = {96, 3110528, 6220960}` and `totalSize = 9331392`.
+which yields `offsets = {96, 12441728, 24883360}` and `totalSize = 37324992`.
 Each slot holds a `u64` timestamp at `off + 0` and `frame_size` NV12 bytes at
 `off + 32`. NV12 is a full-resolution Y plane (stride `cx`) followed by an
 interleaved `U V U V ...` plane of `cy/2` rows, BT.601 limited range.
@@ -86,7 +80,7 @@ serve a real frame:
   first ready frame is picked up immediately.
 * `state` is `STOPPING` — the mapping is dropped, since a replacement
   producer publishes a brand new section object under the same name.
-* `cx`/`cy` are not 1920x1080.
+* `cx`/`cy` are not 3840x2160.
 * `read_idx` has not advanced for 10 consecutive polls (stalled producer),
   until it advances again.
 
@@ -133,6 +127,9 @@ Apps enumerate cameras at startup, so restart the host app after
 
 ## Smoke test
 
+**Stale:** the harness still drives the older `OpticXCamVideo` 1920x1080 contract,
+so media-type and producer-pixel checks fail against the current 4K filter.
+
 An in-process harness connects a stub sink pin to the filter and verifies the
 COM plumbing, the advertised media types, the black-frame fallback, and every
 pacing rule against a real producer:
@@ -152,7 +149,7 @@ calls `DllGetClassObject`.
 |---|---|
 | `src/opticx-common.h` | Geometry/rate constants, CLSID, media-type helper declarations |
 | `src/media-type.cpp` | `AM_MEDIA_TYPE` build/copy/free helpers (no `strmbase`) |
-| `src/shm-reader.h/.cpp` | Reader half of the `OpticXCamVideo` queue |
+| `src/shm-reader.h/.cpp` | Reader half of the `OpticXCamVideo4K` queue |
 | `src/filter.h/.cpp` | Filter, output pin, enumerators, streaming thread |
 | `src/module.cpp` | Class factory, DLL exports, self-registration |
 | `opticx-vcam.def` | Exported entry points |
