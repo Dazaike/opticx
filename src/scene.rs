@@ -20,6 +20,11 @@ pub struct Filters {
     /// 0 nearest, 1 bilinear, 2 trilinear, 3 anisotropic.
     pub texture_filter: u32,
     pub anisotropy: u32,
+    /// Effect sliders, `0..=100`, applied to the whole composed picture.
+    pub pixelate: f32,
+    pub low_quality: f32,
+    /// 0 bad stream, 1 soft, 2 old camera.
+    pub low_quality_style: u32,
 }
 
 impl Default for Filters {
@@ -38,6 +43,9 @@ impl Default for Filters {
             opacity: 1.0,
             texture_filter: 1,
             anisotropy: 1,
+            pixelate: 0.0,
+            low_quality: 0.0,
+            low_quality_style: 0,
         }
     }
 }

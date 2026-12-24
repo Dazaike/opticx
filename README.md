@@ -1,4 +1,4 @@
-# Optic X Studio v2.0.0
+# Optic X Studio v2.0.1
 
 Your phone is a better camera than the $40 webcam you were about to buy. This puts it on your PC, in Discord, in OBS, anywhere that accepts a webcam. We rewrote the whole thing in Rust and dragged an entire Chromium install out behind the shed. `you're welcome`
 
@@ -11,6 +11,7 @@ A small dark window with a picture in it and the buttons you actually press. Pho
 - Phone zoom, exposure, torch, autofocus and lens switching.
 - Mirror, rotate, fit and drag-to-pan with centre snapping.
 - 13 sharpening methods and the usual colour sliders, behind the `…` button.
+- Pixelation and fake low quality (bad stream, soft, old camera), each on a slider, for when 4K is too much of you.
 - Paste an image with `Ctrl+V` and place it on the picture: blend modes, colour adjustments, blur.
 - PNG snapshots to Downloads and the clipboard, with a 3 / 5 / 10 s self-timer.
 - Closes to the tray and keeps broadcasting.
@@ -19,7 +20,7 @@ A small dark window with a picture in it and the buttons you actually press. Pho
 
 Grab both files from the [latest release](../../releases/latest):
 
-- `Optic-X-Studio-2.0.0-x64.exe`: the whole app. No installer. Run it. It is unsigned, so SmartScreen will act concerned.
+- `Optic-X-Studio-2.0.1-x64.exe`: the whole app. No installer. Run it. It is unsigned, so SmartScreen will act concerned.
 - `opticx-vcam.dll`: the virtual camera filter.
 
 ## Requirements

@@ -213,6 +213,27 @@ fn filters(app: &mut App, ui: &mut Ui) {
         app.scene.filters = Filters::default();
     }
     let f = &mut app.scene.filters;
+    group(ui, "Effects", |ui| {
+        slider(ui, "Pixelation", &mut f.pixelate, 0.0..=100.0, 1.0, 0.0);
+        combo(
+            ui,
+            "Low quality",
+            &mut f.low_quality_style,
+            &[
+                (0, "Bad stream".to_owned()),
+                (1, "Soft".to_owned()),
+                (2, "Old camera".to_owned()),
+            ],
+        );
+        slider(
+            ui,
+            "Quality loss",
+            &mut f.low_quality,
+            0.0..=100.0,
+            1.0,
+            0.0,
+        );
+    });
     group(ui, "Sharpening", |ui| {
         let options: Vec<_> = METHODS
             .iter()

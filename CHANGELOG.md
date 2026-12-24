@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [v2.0.1] - 2026-12-23
+
+### Added
+- Pixelation filter with a 0-100 slider, under `…` → Filters → Effects.
+- Low-quality filter with a Bad stream, Soft or Old camera style and a 0-100 "Quality loss" slider.
+- Both affect the whole picture, including pasted layers, in the preview, virtual camera and snapshots.
+
 ## [v2.0.0] - 2026-12-23
 
 A from-scratch Rust rewrite of v1.3.37 (`09b4e17`). The DirectShow filter and the phone protocol are unchanged.

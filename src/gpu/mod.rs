@@ -21,6 +21,11 @@ const TARGET_USAGE: wgpu::TextureUsages = wgpu::TextureUsages::RENDER_ATTACHMENT
     .union(wgpu::TextureUsages::TEXTURE_BINDING)
     .union(wgpu::TextureUsages::COPY_SRC);
 
+/// Cells down the picture for an effect slider: `fine` near 0, `coarse` at 100.
+fn effect_rows(amount: f32, fine: f32, coarse: f32) -> f32 {
+    (fine * (coarse / fine).powf(amount.clamp(0.0, 100.0) / 100.0)).round()
+}
+
 /// Pipeline, bindings and vertex count of one draw.
 type Draw<'a> = (
     &'a wgpu::RenderPipeline,
@@ -40,6 +45,10 @@ pub struct Compositor {
     gauss: wgpu::RenderPipeline,
     pack_y: wgpu::RenderPipeline,
     pack_uv: wgpu::RenderPipeline,
+    low_quality: wgpu::RenderPipeline,
+    pixelate: wgpu::RenderPipeline,
+    /// Time base of the old-camera grain.
+    epoch: std::time::Instant,
     linear: wgpu::Sampler,
     overlays: Mutex<HashMap<u64, OverlayGpu>>,
 }
@@ -214,6 +223,9 @@ impl Compositor {
             gauss: full("fs_blur"),
             pack_y: full("fs_pack_y"),
             pack_uv: full("fs_pack_uv"),
+            low_quality: full("fs_low_quality"),
+            pixelate: full("fs_pixelate"),
+            epoch: std::time::Instant::now(),
             linear,
             overlays: Mutex::default(),
             device,
@@ -416,6 +428,37 @@ impl Compositor {
         let mut current = 0;
         for overlay in scene.overlays.iter().filter(|o| o.visible) {
             if self.draw_overlay(encoder, canvas, current, overlay, scene.editor_width) {
+                current = 1 - current;
+            }
+        }
+
+        // Skipped on an empty picture so grain never crawls over a blank preview.
+        if source.is_some() || scene.overlays.iter().any(|o| o.visible) {
+            let f = &scene.filters;
+            let seed = ((self.epoch.elapsed().as_millis() / 33) % 1024) as f32;
+            for (pipeline, amount, fine, coarse) in [
+                (&self.low_quality, f.low_quality, 720.0, 120.0),
+                (&self.pixelate, f.pixelate, 360.0, 18.0),
+            ] {
+                if amount <= 0.0 {
+                    continue;
+                }
+                let uniform = self.uniform::<[f32; 4]>(&[
+                    effect_rows(amount, fine, coarse),
+                    amount.min(100.0) / 100.0,
+                    f.low_quality_style as f32,
+                    seed,
+                ]);
+                self.full(
+                    encoder,
+                    canvas.view(1 - current),
+                    pipeline,
+                    &[
+                        (0, uniform.as_entire_binding()),
+                        (1, wgpu::BindingResource::TextureView(canvas.view(current))),
+                        (2, wgpu::BindingResource::Sampler(&self.linear)),
+                    ],
+                );
                 current = 1 - current;
             }
         }
@@ -943,5 +986,60 @@ mod tests {
         let at = |x: u32, y: u32| rgba[((y * SIZE.0 + x) * 4) as usize];
         assert!(near(at(10, 10), 128), "inside {}", at(10, 10));
         assert!(near(at(SIZE.0 - 10, SIZE.1 - 10), 255), "outside");
+    }
+
+    #[test]
+    fn effects_degrade_the_composed_picture() {
+        let c = compositor();
+        let canvas = Canvas::new(&c.device, SIZE.0, SIZE.1);
+        // Red is a horizontal gradient, green is one-pixel stripes.
+        let pixels: Vec<u8> = (0..SIZE.0 * SIZE.1)
+            .flat_map(|i| {
+                let x = i % SIZE.0;
+                [x as u8, if x.is_multiple_of(2) { 0 } else { 255 }, 0, 255]
+            })
+            .collect();
+        let source = solid(&c, [0; 4]);
+        write(&c.queue, source.view.texture(), &pixels, SIZE.0 * 4);
+        let render = |filters: Filters| {
+            let scene = Scene {
+                filters,
+                ..Scene::default()
+            };
+            let mut encoder = c.device.create_command_encoder(&Default::default());
+            let out = c.compose(&mut encoder, &canvas, Some(&source), &scene, 1.0, 0.0);
+            c.read_rgba(encoder, canvas.texture(out)).unwrap()
+        };
+        let clean = render(Filters::default());
+
+        // 18 rows over 144 pixels: flat 8x8 cells.
+        let blocks = render(Filters {
+            pixelate: 100.0,
+            ..Filters::default()
+        });
+        let at = |x: u32, y: u32| {
+            let i = ((y * SIZE.0 + x) * 4) as usize;
+            &blocks[i..i + 4]
+        };
+        for y in 0..SIZE.1 {
+            for x in 0..SIZE.0 {
+                assert_eq!(at(x, y), at(x / 8 * 8, y / 8 * 8), "cell of {x},{y}");
+            }
+        }
+        assert_ne!(at(0, 0)[0], at(80, 0)[0]);
+
+        for style in 0..3 {
+            let degraded = render(Filters {
+                low_quality: 100.0,
+                low_quality_style: style,
+                ..Filters::default()
+            });
+            assert!(degraded != clean, "style {style} changed nothing");
+        }
+        let style_only = render(Filters {
+            low_quality_style: 2,
+            ..Filters::default()
+        });
+        assert!(style_only == clean, "a style alone changed the picture");
     }
 }

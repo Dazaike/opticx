@@ -438,3 +438,82 @@ fn fs_pack_uv(in: VsOut) -> @location(0) vec4f {
     let x = i32(in.pos.x) * 4;
     return vec4f(chroma(x, y), chroma(x + 2, y));
 }
+
+// ---------------------------------------------------------------- effects
+
+struct Effect {
+    rows: f32,
+    amount: f32,
+    style: f32,
+    seed: f32,
+}
+@group(0) @binding(0) var<uniform> fx: Effect;
+
+// Square cells, `fx.rows` of them down the picture.
+fn grid() -> vec2f {
+    let size = vec2f(textureDimensions(tex));
+    return vec2f(fx.rows * size.x / size.y, fx.rows);
+}
+
+// Mean of one grid cell from an n x n spread of bilinear taps.
+fn cell_mean(cell: vec2f, cells: vec2f, n: i32) -> vec3f {
+    var sum = vec3f(0.0);
+    for (var y = 0; y < n; y++) {
+        for (var x = 0; x < n; x++) {
+            let uv = (cell + (vec2f(f32(x), f32(y)) + 0.5) / f32(n)) / cells;
+            sum += textureSampleLevel(tex, samp, uv, 0.0).rgb;
+        }
+    }
+    return sum / f32(n * n);
+}
+
+fn grey(c: vec3f) -> f32 {
+    return dot(c, vec3f(0.299, 0.587, 0.114));
+}
+
+fn hash(p: vec3f) -> f32 {
+    var q = fract(p * 0.1031);
+    q += dot(q, q.zyx + 31.32);
+    return fract((q.x + q.y) * q.z);
+}
+
+fn banded(c: vec3f, levels: f32) -> vec3f {
+    return round(clamp(c, vec3f(0.0), vec3f(1.0)) * levels) / levels;
+}
+
+@fragment
+fn fs_pixelate(in: VsOut) -> @location(0) vec4f {
+    let g = grid();
+    return vec4f(cell_mean(floor(in.uv * g), g, 4), 1.0);
+}
+
+@fragment
+fn fs_low_quality(in: VsOut) -> @location(0) vec4f {
+    let g = grid();
+    let cell = floor(in.uv * g);
+    if (fx.style < 0.5) {
+        // Bad stream: detail quantised per 8x8 block, smeared chroma, banding.
+        let pixel = cell_mean(cell, g, 2);
+        let block = cell_mean(floor(cell / 8.0), g / 8.0, 4);
+        let quant = mix(1.0 / 255.0, 0.25, fx.amount);
+        let y = grey(block) + round((grey(pixel) - grey(block)) / quant) * quant;
+        let chroma = mix(pixel - vec3f(grey(pixel)), block - vec3f(grey(block)), fx.amount);
+        return vec4f(banded(vec3f(y) + chroma, mix(255.0, 16.0, fx.amount)), 1.0);
+    }
+    // Soft and Old camera: smooth upscale of the low-resolution grid.
+    let p = in.uv * g - 0.5;
+    let i = floor(p);
+    let f = p - i;
+    var color = mix(
+        mix(cell_mean(i, g, 2), cell_mean(i + vec2f(1.0, 0.0), g, 2), f.x),
+        mix(cell_mean(i + vec2f(0.0, 1.0), g, 2), cell_mean(i + vec2f(1.0, 1.0), g, 2), f.x),
+        f.y,
+    );
+    if (fx.style >= 1.5) {
+        color = mix(color, vec3f(grey(color)), 0.5 * fx.amount);
+        color = color * (1.0 - 0.12 * fx.amount) + 0.06 * fx.amount;
+        color += (hash(vec3f(cell, fx.seed)) - 0.5) * 0.25 * fx.amount;
+        color = banded(color, mix(255.0, 24.0, fx.amount));
+    }
+    return vec4f(color, 1.0);
+}
